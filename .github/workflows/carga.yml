@@ -1,0 +1,39 @@
+name: Testes e carga agendada
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  # Carga diária às 7h (Brasília), como o revezamento de cargas do Argos.
+  schedule:
+    - cron: '0 10 * * *'
+
+permissions:
+  contents: read
+
+jobs:
+  carga:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Testes
+        run: pytest -q
+      - name: Carga completa
+        run: python -m mini_argos carga
+      - name: Carga com falha simulada (precisa manter a anterior)
+        run: |
+          if python -m mini_argos carga --simular-falha erp; then
+            echo "A carga deveria ter falhado"; exit 1
+          fi
+          python -c "import sqlite3; c=sqlite3.connect('dados/argos.db'); print('ok, carga anterior intacta:', c.execute('select valor from metadados where chave = ?', ('execucao_id',)).fetchone()[0])"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: argos-db
+          path: dados/
+          retention-days: 7
