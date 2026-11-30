@@ -1,0 +1,4 @@
+[tool.pytest.ini_options]
+# Deixa `pytest` (sem `python -m`) encontrar o pacote mini_argos na raiz.
+pythonpath = ["."]
+testpaths = ["tests"]
