@@ -27,7 +27,7 @@ flowchart LR
 |---|---|---|
 | **Bronze** | Cada página de cada fonte, exatamente como chegou | Quando dois números não batem, dá para refazer a conta a partir do bruto |
 | **Silver** | Um formato só: datas ISO, valores numéricos, competência `AAAA-MM`, sem duplicatas | Cada sistema fala uma língua; o silver é o vocabulário comum |
-| **Gold** | Faturamento e vendas por mês e unidade, e a conferência ERP × Financeiro | A tela recebe só o que mostra, já calculado |
+| **Gold** | Faturamento e vendas por mês e unidade, e a conferência ERP × Financeiro | Os números saem calculados daqui; a tela só agrega, compara meses e formata |
 
 ## As decisões do Argos que aparecem aqui
 
@@ -36,7 +36,7 @@ flowchart LR
 3. **Extração incompleta não entra.** Cada fonte anuncia o total de páginas e de registros; se chegou menos, a carga é recusada.
 4. **Carga protegida.** Tudo é montado num arquivo temporário e só substitui o anterior com uma troca atômica, depois das validações. Se uma fonte cai no meio, o painel continua com a última carga boa.
 5. **Um vigia precisa ser vigiado.** Toda carga registra fonte, status, linhas e duração num histórico separado, que aparece no painel, inclusive as que falharam.
-6. **Divergência vira investigação.** A conferência cruza o faturado no ERP com o cobrado no Financeiro por mês e unidade. A partir de 5% de diferença, vira alerta. Os dados fictícios têm uma divergência proposital (out/2026, Unidade Leste) para mostrar o alerta funcionando.
+6. **Divergência vira investigação.** A conferência cruza o faturado no ERP com o cobrado no Financeiro por mês e unidade. A partir de 5% de diferença, vira alerta. Os dados fictícios têm uma divergência proposital (Unidade Leste, no mês anterior à data de referência) para mostrar o alerta funcionando.
 
 ## Como rodar
 
@@ -48,12 +48,12 @@ python -m venv .venv
 pip install -r requirements.txt
 
 python -m mini_argos carga                       # extrai, padroniza e resume
-python -m mini_argos carga --simular-falha erp   # derruba o ERP no meio: a carga anterior fica
+python -m mini_argos carga --simular-falha erp   # derruba o ERP na última página: a carga anterior fica
 python -m mini_argos api                         # painel em http://127.0.0.1:8000
 pytest -q                                        # testes
 ```
 
-Endpoints: `/api/saude`, `/api/kpis`, `/api/faturamento`, `/api/vendas`, `/api/conferencia?somente_alertas=true`, `/api/cargas`. A documentação interativa fica em `/docs`.
+Endpoints: `/api/saude`, `/api/kpis`, `/api/kpis/mensal`, `/api/faturamento`, `/api/vendas`, `/api/conferencia?somente_alertas=true`, `/api/cargas`. A documentação interativa fica em `/docs`.
 
 ## Atualização agendada
 

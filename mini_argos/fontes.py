@@ -17,7 +17,7 @@ from __future__ import annotations
 import random
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
-from typing import Iterator
+from typing import Collection, Iterator
 
 UNIDADES = ["Unidade Norte", "Unidade Sul", "Unidade Leste", "Unidade Oeste"]
 EXAMES = {
@@ -50,6 +50,16 @@ class Atendimento:
     status: str
 
 
+@dataclass(frozen=True)
+class Oportunidade:
+    id: int
+    criada_em: datetime
+    fechada_em: datetime | None
+    etapa: str
+    valor_mensal: float
+    unidade: str
+
+
 def _meses(data_ref: date, quantidade: int) -> list[date]:
     """Primeiro dia de cada um dos últimos `quantidade` meses, do mais antigo ao atual."""
     meses = []
@@ -77,6 +87,7 @@ class Mundo:
 
     def __init__(self, data_ref: date, meses: int = 6, semente: int = 42):
         self.data_ref = data_ref
+        self.semente = semente
         self.meses = _meses(data_ref, meses)
         rng = random.Random(semente)
 
@@ -86,7 +97,7 @@ class Mundo:
             fim = min(_fim_do_mes(inicio), data_ref)
             dia = inicio
             while dia <= fim:
-                if dia.weekday() < 5:  # só dias úteis
+                if dia.weekday() < 5:
                     for unidade in UNIDADES:
                         for _ in range(rng.randint(8, 16)):
                             exame = rng.choice(list(EXAMES))
@@ -105,7 +116,7 @@ class Mundo:
                             proximo_id += 1
                 dia += timedelta(days=1)
 
-        self.oportunidades: list[dict] = []
+        self.oportunidades: list[Oportunidade] = []
         for i in range(1, 181):
             criada = datetime.combine(self.meses[0], datetime.min.time()) + timedelta(
                 days=rng.randint(0, (data_ref - self.meses[0]).days), hours=rng.randint(8, 18)
@@ -115,52 +126,21 @@ class Mundo:
             if etapa != "aberta":
                 fechada = min(criada + timedelta(days=rng.randint(3, 40)), datetime.combine(data_ref, datetime.min.time()))
             self.oportunidades.append(
-                {
-                    "id": f"OP-{i:05d}",
-                    "criada_em": criada.isoformat(),
-                    "fechada_em": fechada.isoformat() if fechada else None,
-                    "etapa": etapa,
-                    "valor_mensal": round(rng.uniform(300, 4500), 2),
-                    "unidade": rng.choice(UNIDADES),
-                }
+                Oportunidade(
+                    id=i,
+                    criada_em=criada,
+                    fechada_em=fechada,
+                    etapa=etapa,
+                    valor_mensal=round(rng.uniform(300, 4500), 2),
+                    unidade=rng.choice(UNIDADES),
+                )
             )
 
-        self._rng_cobranca = random.Random(semente + 1)
 
-    def cobrancas(self) -> list[dict]:
-        """Uma cobrança por cliente, unidade e competência, com a divergência proposital."""
-        alvo = self.meses[-1 - DIVERGENCIA["meses_atras"]]
-        soma: dict[tuple[str, str, int], float] = {}
-        for a in self.atendimentos:
-            if a.status != "realizado":
-                continue
-            competencia = a.data.strftime("%m/%Y")
-            valor = a.valor
-            if (
-                a.data.year == alvo.year
-                and a.data.month == alvo.month
-                and a.unidade == DIVERGENCIA["unidade"]
-                and self._rng_cobranca.random() < DIVERGENCIA["fracao_nao_cobrada"]
-            ):
-                valor = 0.0
-            chave = (competencia, a.unidade, a.cliente_id)
-            soma[chave] = soma.get(chave, 0.0) + valor
-        return [
-            {
-                "id": f"COB-{i:06d}",
-                "competencia": comp,
-                "unidade": unidade,
-                "cliente_id": cliente,
-                "valor_cobrado": round(valor, 2),
-            }
-            for i, ((comp, unidade, cliente), valor) in enumerate(sorted(soma.items()), start=1)
-        ]
-
-
-def _paginar(itens: list[dict], falhar_na_pagina: int | None) -> Iterator[dict]:
+def _paginar(itens: list[dict], falhar: bool) -> Iterator[dict]:
     total_paginas = max(1, -(-len(itens) // TAMANHO_PAGINA))
     for n in range(total_paginas):
-        if falhar_na_pagina is not None and n + 1 == falhar_na_pagina:
+        if falhar and n + 1 == total_paginas:
             raise FalhaNaFonte(f"conexão perdida na página {n + 1} de {total_paginas}")
         yield {
             "pagina": n + 1,
@@ -174,15 +154,19 @@ class Fonte:
     nome: str = ""
     endpoint: str = ""
 
-    def __init__(self, mundo: Mundo, falhar_na_pagina: int | None = None):
+    def __init__(self, mundo: Mundo, falhar: bool = False):
         self.mundo = mundo
-        self.falhar_na_pagina = falhar_na_pagina
+        self.falhar = falhar
+
+    @property
+    def referencia(self) -> date:
+        return self.mundo.data_ref
 
     def registros(self) -> list[dict]:
         raise NotImplementedError
 
     def paginas(self) -> Iterator[dict]:
-        return _paginar(self.registros(), self.falhar_na_pagina)
+        return _paginar(self.registros(), self.falhar)
 
 
 class ERP(Fonte):
@@ -213,7 +197,17 @@ class CRM(Fonte):
     endpoint = "/oportunidades"
 
     def registros(self) -> list[dict]:
-        return list(self.mundo.oportunidades)
+        return [
+            {
+                "id": f"OP-{o.id:05d}",
+                "criada_em": o.criada_em.isoformat(),
+                "fechada_em": o.fechada_em.isoformat() if o.fechada_em else None,
+                "etapa": o.etapa,
+                "valor_mensal": o.valor_mensal,
+                "unidade": o.unidade,
+            }
+            for o in self.mundo.oportunidades
+        ]
 
 
 class Financeiro(Fonte):
@@ -221,7 +215,39 @@ class Financeiro(Fonte):
     endpoint = "/cobrancas"
 
     def registros(self) -> list[dict]:
-        return self.mundo.cobrancas()
+        """Uma cobrança por cliente, unidade e competência, com a divergência proposital."""
+        rng = random.Random(self.mundo.semente + 1)
+        alvo = self.mundo.meses[-1 - DIVERGENCIA["meses_atras"]]
+        soma: dict[tuple[str, str, int], float] = {}
+        for a in self.mundo.atendimentos:
+            if a.status != "realizado":
+                continue
+            valor = a.valor
+            if (
+                a.data.year == alvo.year
+                and a.data.month == alvo.month
+                and a.unidade == DIVERGENCIA["unidade"]
+                and rng.random() < DIVERGENCIA["fracao_nao_cobrada"]
+            ):
+                valor = 0.0
+            chave = (a.data.strftime("%m/%Y"), a.unidade, a.cliente_id)
+            soma[chave] = soma.get(chave, 0.0) + valor
+        return [
+            {
+                "id": f"COB-{i:06d}",
+                "competencia": comp,
+                "unidade": unidade,
+                "cliente_id": cliente,
+                "valor_cobrado": round(valor, 2),
+            }
+            for i, ((comp, unidade, cliente), valor) in enumerate(sorted(soma.items()), start=1)
+        ]
 
 
 TODAS = (ERP, CRM, Financeiro)
+
+
+def conectar(data_ref: date, falhar: Collection[str] = ()) -> list[Fonte]:
+    """As três fontes sobre o mesmo Mundo. As fontes em `falhar` caem na última página."""
+    mundo = Mundo(data_ref)
+    return [classe(mundo, classe.nome in falhar) for classe in TODAS]

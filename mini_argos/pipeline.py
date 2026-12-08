@@ -14,12 +14,13 @@ import sqlite3
 import time
 import uuid
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import datetime
 from pathlib import Path
+from typing import NamedTuple, Sequence
 
 from . import fontes
 
-LIMITE_ALERTA = 0.05  # diferença a partir de 5% entre faturado e cobrado vira alerta
+LIMITE_ALERTA = 0.05
 
 ESQUEMA = """
 CREATE TABLE bronze_chamadas (
@@ -61,6 +62,18 @@ CREATE TABLE IF NOT EXISTS cargas (
     linhas INTEGER, duracao_s REAL, mensagem TEXT
 );
 """
+
+
+class Registro(NamedTuple):
+    """Uma linha da tabela `cargas`, na ordem das colunas."""
+
+    execucao_id: str
+    inicio: str
+    fonte: str
+    status: str
+    linhas: int
+    duracao_s: float
+    mensagem: str
 
 
 class CargaIncompleta(RuntimeError):
@@ -112,23 +125,22 @@ def _numero_brl(texto: str) -> float:
 
 
 def padronizar(con: sqlite3.Connection) -> None:
-    """Traduz o formato de cada sistema para um vocabulário comum."""
-    # INSERT OR REPLACE pela chave primária remove as duplicatas entre páginas.
-    for a in _itens(con, "erp"):
+    """Traduz o formato de cada sistema para um vocabulário comum, sem duplicatas."""
+    for a in _itens(con, fontes.ERP.nome):
         dia = datetime.strptime(a["dt_atendimento"], "%d/%m/%Y").date()
         con.execute(
             "INSERT OR REPLACE INTO silver_atendimentos VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
             (a["codigo"], dia.isoformat(), dia.strftime("%Y-%m"), a["unidade"], a["cod_cliente"],
              a["procedimento"], _numero_brl(a["valor"]), a["situacao"].lower()),
         )
-    for o in _itens(con, "crm"):
+    for o in _itens(con, fontes.CRM.nome):
         fechada = o["fechada_em"]
         con.execute(
             "INSERT OR REPLACE INTO silver_oportunidades VALUES (?, ?, ?, ?, ?, ?, ?)",
             (o["id"], o["criada_em"], fechada, fechada[:7] if fechada else None,
              o["etapa"], o["valor_mensal"], o["unidade"]),
         )
-    for c in _itens(con, "financeiro"):
+    for c in _itens(con, fontes.Financeiro.nome):
         mes, ano = c["competencia"].split("/")
         con.execute(
             "INSERT OR REPLACE INTO silver_cobrancas VALUES (?, ?, ?, ?, ?)",
@@ -139,7 +151,7 @@ def padronizar(con: sqlite3.Connection) -> None:
 # ---------------------------------------------------------------- gold
 
 def resumir(con: sqlite3.Connection) -> None:
-    """Resumos prontos para o painel: a tela recebe só o que mostra."""
+    """Resumos por mês e unidade, e a conferência entre o faturado e o cobrado."""
     con.executescript(
         """
         INSERT INTO gold_faturamento_mensal
@@ -180,67 +192,56 @@ def validar(con: sqlite3.Connection) -> None:
 
 # ---------------------------------------------------------------- orquestração
 
-def _registrar(historico: Path, linhas: list[tuple]) -> None:
+def _registrar(historico: Path, registros: list[Registro]) -> None:
     historico.parent.mkdir(parents=True, exist_ok=True)
     with sqlite3.connect(historico) as con:
         con.executescript(HISTORICO)
-        con.executemany("INSERT INTO cargas VALUES (?, ?, ?, ?, ?, ?, ?)", linhas)
+        con.executemany("INSERT INTO cargas VALUES (?, ?, ?, ?, ?, ?, ?)", registros)
     con.close()
 
 
-def executar(
-    destino: Path,
-    historico: Path,
-    data_ref: date | None = None,
-    falhar: dict[str, int] | None = None,
-) -> Resultado:
-    """Roda a carga completa. `falhar` simula queda de uma fonte: {"erp": 2} cai na página 2."""
-    data_ref = data_ref or date.today()
-    falhar = falhar or {}
+def executar(origens: Sequence[fontes.Fonte], destino: Path, historico: Path) -> Resultado:
+    """Roda a carga completa a partir das fontes já conectadas (ver `fontes.conectar`)."""
     execucao_id = uuid.uuid4().hex[:8]
     inicio = datetime.now().isoformat(timespec="seconds")
     temporario = destino.with_name(destino.stem + ".novo.db")
     destino.parent.mkdir(parents=True, exist_ok=True)
     temporario.unlink(missing_ok=True)
 
-    mundo = fontes.Mundo(data_ref)
-    log: list[tuple] = []
+    registros: list[Registro] = []
     resultado = Resultado(execucao_id, sucesso=False)
+    etapa, t0 = "pipeline", time.perf_counter()
     con = sqlite3.connect(temporario)
     try:
         con.executescript(ESQUEMA)
-        for classe in fontes.TODAS:
-            fonte = classe(mundo, falhar_na_pagina=falhar.get(classe.nome))
-            t0 = time.perf_counter()
-            try:
-                linhas = extrair(con, fonte, execucao_id)
-            except Exception as erro:
-                log.append((execucao_id, inicio, fonte.nome, "falha", 0,
-                            round(time.perf_counter() - t0, 3), str(erro)))
-                raise
-            log.append((execucao_id, inicio, fonte.nome, "ok", linhas,
-                        round(time.perf_counter() - t0, 3), ""))
+        for fonte in origens:
+            etapa, t0 = fonte.nome, time.perf_counter()
+            linhas = extrair(con, fonte, execucao_id)
+            registros.append(Registro(execucao_id, inicio, fonte.nome, "ok", linhas,
+                                      round(time.perf_counter() - t0, 3), ""))
             resultado.linhas_por_fonte[fonte.nome] = linhas
 
+        etapa, t0 = "pipeline", time.perf_counter()
         padronizar(con)
         resumir(con)
         validar(con)
         con.executemany(
             "INSERT INTO metadados VALUES (?, ?)",
             [("execucao_id", execucao_id), ("atualizado_em", datetime.now().isoformat(timespec="seconds")),
-             ("data_referencia", data_ref.isoformat())],
+             ("data_referencia", min(o.referencia for o in origens).isoformat()),
+             ("limite_alerta", str(LIMITE_ALERTA))],
         )
         con.commit()
         con.close()
-        os.replace(temporario, destino)  # troca atômica: o painel nunca vê uma carga pela metade
+        os.replace(temporario, destino)
         resultado.sucesso = True
         resultado.mensagem = "carga concluída"
     except Exception as erro:
         con.close()
         temporario.unlink(missing_ok=True)
         resultado.mensagem = f"carga descartada, a anterior foi mantida: {erro}"
-        if not any(linha[3] == "falha" for linha in log):
-            log.append((execucao_id, inicio, "pipeline", "falha", 0, 0.0, str(erro)))
+        registros.append(Registro(execucao_id, inicio, etapa, "falha", 0,
+                                  round(time.perf_counter() - t0, 3), str(erro)))
     finally:
-        _registrar(historico, log)
+        _registrar(historico, registros)
     return resultado

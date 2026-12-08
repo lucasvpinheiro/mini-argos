@@ -3,16 +3,14 @@ from datetime import date
 import pytest
 from fastapi.testclient import TestClient
 
-from mini_argos import api, pipeline
+from mini_argos import api, fontes, pipeline
 
 
 @pytest.fixture
-def cliente(tmp_path, monkeypatch):
+def cliente(tmp_path):
     banco, historico = tmp_path / "argos.db", tmp_path / "historico.db"
-    monkeypatch.setattr(api, "BANCO", banco)
-    monkeypatch.setattr(api, "HISTORICO", historico)
-    pipeline.executar(banco, historico, data_ref=date(2026, 11, 27))
-    return TestClient(api.app)
+    pipeline.executar(fontes.conectar(date(2026, 11, 27)), banco, historico)
+    return TestClient(api.criar_app(banco, historico))
 
 
 def test_kpis(cliente):
@@ -32,6 +30,6 @@ def test_cargas_e_painel(cliente):
     assert "Mini-Argos" in cliente.get("/").text
 
 
-def test_sem_carga_responde_503(tmp_path, monkeypatch):
-    monkeypatch.setattr(api, "BANCO", tmp_path / "nada.db")
-    assert TestClient(api.app).get("/api/kpis").status_code == 503
+def test_sem_carga_responde_503(tmp_path):
+    app = api.criar_app(tmp_path / "nada.db", tmp_path / "historico.db")
+    assert TestClient(app).get("/api/kpis").status_code == 503

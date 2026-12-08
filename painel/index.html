@@ -322,18 +322,18 @@ function faisca(valores) {
 }
 
 function renderKpis() {
-  const { fat, vendas } = dados;
   const meses = dados.meses;
   const i = meses.indexOf(estado.competencia);
   const ant = meses[i - 1];
-  const fatM = serieMensal("faturado", fat), atdM = serieMensal("atendimentos", fat), vndM = serieMensal("ganhas", vendas);
-  const ticket = c => (fatM.get(c) || 0) / (atdM.get(c) || 1);
+  const porMes = new Map(dados.kpis.map(k => [k.competencia, k]));
+  const campo = nome => c => porMes.get(c)?.[nome] || 0;
+  const ticket = c => campo("faturado")(c) / (campo("atendimentos")(c) || 1);
   const ate = meses.slice(0, i + 1);
   const itens = [
-    ["Faturado", "faturado", c => fatM.get(c) || 0, moeda],
-    ["Atendimentos", "atendimentos", c => atdM.get(c) || 0, inteiro],
+    ["Faturado", "faturado", campo("faturado"), moeda],
+    ["Atendimentos", "atendimentos", campo("atendimentos"), inteiro],
     ["Ticket médio", "ticket", ticket, moeda],
-    ["Vendas ganhas", "vendas", c => vndM.get(c) || 0, inteiro],
+    ["Vendas ganhas", "vendas", campo("vendas_ganhas"), inteiro],
   ];
   document.getElementById("kpis").replaceChildren(...itens.map(([rotulo, ic, f, fmt]) => {
     const atual = f(estado.competencia);
@@ -356,7 +356,6 @@ function renderKpis() {
   }));
 }
 
-// Escala do velocímetro: de 75% a 100% do faturado já cobrado. Abaixo de 95% é alerta.
 const ESCALA = [0.75, 1];
 const FAIXAS = [[0.75, 0.85, "var(--vermelho)"], [0.85, 0.90, "var(--laranja)"], [0.90, 0.95, "var(--amarelo-gauge)"],
                 [0.95, 0.975, "var(--verde-claro)"], [0.975, 1, "var(--verde)"]];
@@ -378,15 +377,13 @@ function velocimetro(razao, titulo) {
   return svg;
 }
 
-function cartaoGauge(nome, erp, fin, total = false) {
+function cartaoGauge(nome, erp, fin, alerta, total = false) {
   const razao = erp ? fin / erp : 1;
-  const dif = erp ? (erp - fin) / erp : 0;
-  const alerta = Math.abs(dif) >= 0.05;
   const g = el("div", { class: "gauge" + (total ? " total" : "") });
   const titulo = `${nome}: ${pct(razao, 1)} do faturado foi cobrado`;
   const corpo = [el("h3", {}, nome), velocimetro(razao, titulo), el("div", { class: "valor" }, moedaCurta(fin)),
     el("div", { class: "meta" }, `Faturado: ${moedaCurta(erp)}`,
-      el("span", { class: "selo " + (alerta ? "alerta" : razao >= 0.975 ? "ok" : "") }, pct(razao)))];
+      el("span", { class: "selo " + (alerta ? "alerta" : razao >= FAIXAS.at(-1)[0] ? "ok" : "") }, pct(razao)))];
   if (total) g.append(el("h3", {}, nome), el("div", { class: "miolo" }, ...corpo.slice(1, 3)), corpo[3]);
   else g.append(...corpo);
   return g;
@@ -394,8 +391,10 @@ function cartaoGauge(nome, erp, fin, total = false) {
 
 function renderGauges() {
   const linhas = dados.conf.filter(l => l.competencia === estado.competencia);
-  const cartoes = linhas.map(l => cartaoGauge(l.unidade, l.faturado_erp, l.cobrado_financeiro));
-  cartoes.push(cartaoGauge("Total", somar(linhas, "faturado_erp"), somar(linhas, "cobrado_financeiro"), true));
+  const cartoes = linhas.map(l => cartaoGauge(l.unidade, l.faturado_erp, l.cobrado_financeiro, l.alerta));
+  const erp = somar(linhas, "faturado_erp"), fin = somar(linhas, "cobrado_financeiro");
+  const alertaTotal = erp > 0 && Math.abs(erp - fin) / erp >= dados.limiteAlerta;
+  cartoes.push(cartaoGauge("Total", erp, fin, alertaTotal, true));
   document.getElementById("gauges").replaceChildren(...cartoes);
 }
 
@@ -449,14 +448,13 @@ function renderConferencia() {
     ["Financeiro", l => moedaCurta(l.cobrado_financeiro), true],
     ["Dif.", l => pct(l.diferenca_pct, 1), true],
   ], dados.conf, l => [l.alerta ? "alerta" : "", l.competencia === estado.competencia ? "selecionada" : ""].join(" ").trim());
-  // Rola só a tabela (não a página) até o mês escolhido.
   const caixa = document.getElementById("tabela-conferencia").parentElement;
   const linha = caixa.querySelector("tr.selecionada");
   if (linha) caixa.scrollTop = linha.offsetTop - caixa.querySelector("thead").offsetHeight;
 }
 
 function renderAvisos() {
-  const alertas = dados.conf.filter(l => l.alerta);
+  const alertas = dados.conf.filter(l => l.alerta).sort((a, b) => b.competencia.localeCompare(a.competencia));
   const alvo = document.getElementById("avisos");
   if (!alertas.length) { alvo.replaceChildren(); return; }
   const primeiro = alertas[0];
@@ -480,12 +478,12 @@ function trocarCompetencia(c) {
 
 async function iniciar() {
   try {
-    const [saude, fat, vendas, conf, cargas] = await Promise.all([
-      buscar("/api/saude"), buscar("/api/faturamento"), buscar("/api/vendas"),
+    const [saude, fat, kpis, conf, cargas] = await Promise.all([
+      buscar("/api/saude"), buscar("/api/faturamento"), buscar("/api/kpis/mensal"),
       buscar("/api/conferencia"), buscar("/api/cargas?limite=12"),
     ]);
     const meses = [...new Set(fat.map(l => l.competencia))].sort();
-    dados = { fat, vendas, conf, cargas, meses, unidades: [...new Set(fat.map(l => l.unidade))].sort() };
+    dados = { fat, kpis, conf, cargas, meses, limiteAlerta: Number(saude.limite_alerta), unidades: [...new Set(fat.map(l => l.unidade))].sort() };
     estado.competencia = meses[meses.length - 1];
 
     document.getElementById("atualizado").textContent =

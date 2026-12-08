@@ -28,10 +28,11 @@ jobs:
         run: python -m mini_argos carga
       - name: Carga com falha simulada (precisa manter a anterior)
         run: |
+          sha256sum dados/argos.db > antes.sha256
           if python -m mini_argos carga --simular-falha erp; then
             echo "A carga deveria ter falhado"; exit 1
           fi
-          python -c "import sqlite3; c=sqlite3.connect('dados/argos.db'); print('ok, carga anterior intacta:', c.execute('select valor from metadados where chave = ?', ('execucao_id',)).fetchone()[0])"
+          sha256sum --check antes.sha256
       - uses: actions/upload-artifact@v4
         with:
           name: argos-db
