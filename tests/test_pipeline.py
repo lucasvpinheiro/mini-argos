@@ -27,7 +27,7 @@ def test_carga_completa(caminhos):
     assert r.sucesso, r.mensagem
     assert set(r.linhas_por_fonte) == {"erp", "crm", "financeiro"}
     assert _contar(destino, "SELECT COUNT(*) FROM gold_faturamento_mensal") == 6 * len(fontes.UNIDADES)
-    assert not destino.with_name("argos.novo.db").exists()
+    assert sorted(f.name for f in destino.parent.iterdir()) == ["argos.db", "historico.db"]
 
 
 def test_silver_remove_duplicatas(caminhos):
@@ -35,12 +35,22 @@ def test_silver_remove_duplicatas(caminhos):
     pipeline.executar(destino, historico, data_ref=DATA_REF)
     brutos = _contar(destino, "SELECT SUM(json_array_length(payload, '$.itens')) FROM bronze_chamadas WHERE fonte = 'erp'")
     unicos = _contar(destino, "SELECT COUNT(*) FROM silver_atendimentos")
-    assert brutos - unicos == 3  # as três linhas repetidas entre páginas
+    assert unicos == len(fontes.Mundo(DATA_REF).atendimentos)
+    assert brutos > unicos  # o bronze guarda as repetidas como chegaram
 
 
-def test_valor_brasileiro_vira_numero():
-    assert pipeline._numero_brl("1.234,56") == 1234.56
-    assert pipeline._numero_brl("45,00") == 45.0
+def test_valor_brasileiro_vira_numero(caminhos, monkeypatch):
+    class ComMilhar(fontes.ERP):
+        def registros(self):
+            itens = super().registros()
+            itens[0] = {**itens[0], "valor": "1.234,56"}
+            return itens
+
+    monkeypatch.setattr(fontes, "TODAS", (ComMilhar, fontes.CRM, fontes.Financeiro))
+    destino, historico = caminhos
+    pipeline.executar(destino, historico, data_ref=DATA_REF)
+    primeiro = fontes.Mundo(DATA_REF).atendimentos[0].id
+    assert _contar(destino, f"SELECT valor FROM silver_atendimentos WHERE id = {primeiro}") == 1234.56
 
 
 def test_conferencia_aponta_a_divergencia(caminhos):
@@ -62,7 +72,7 @@ def test_falha_mantem_a_carga_anterior(caminhos):
     assert not r.sucesso
     assert "anterior foi mantida" in r.mensagem
     assert destino.read_bytes() == antes
-    assert not destino.with_name("argos.novo.db").exists()
+    assert sorted(f.name for f in destino.parent.iterdir()) == ["argos.db", "historico.db"]
     falhas = _contar(historico, "SELECT COUNT(*) FROM cargas WHERE status = 'falha' AND fonte = 'erp'")
     assert falhas == 1
 
